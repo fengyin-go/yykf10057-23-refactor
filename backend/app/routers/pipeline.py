@@ -31,6 +31,7 @@ def run_task(
     anomaly_svc = service_for("anomaly")
     progress_svc = service_for("progress")
     retry_svc = service_for("retry")
+    reconciliation_svc = service_for("reconciliation")
 
     import time
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -88,6 +89,11 @@ def run_task(
     # 5. anomaly：记录异常明细
     anomaly_result = anomaly_svc.record_pipeline_anomalies(report_ref, rule_results)
 
+    # 5.1 统计对账回执：把这一轮的行数分母与原因清单固定下来，
+    # 报告、异常明细和后续质量复算都读同一份输入。
+    receipt_result = reconciliation_svc.issue_historical(
+        report_ref, rule_results, operator=node)
+
     # 如果有失败，检查是否需要重试
     retry_hint = None
     if report_result.get("failed", 0) > 0:
@@ -113,6 +119,7 @@ def run_task(
         entry={
             "task_id": task_id,
             "report": report_result,
+            "reconciliation_receipt": receipt_result.get("receipt"),
             "anomalies": anomaly_result.get("count", 0),
             "retry_hint": retry_hint,
             "lease": lease,

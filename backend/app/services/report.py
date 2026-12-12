@@ -1,10 +1,16 @@
 """校验报告领域服务：字段、状态和动作来自业务配置，数据处理骨架由基类复用；
-管道路由：report(生成校验报告) → 汇总规则执行结果。"""
+管道路由：report(生成校验报告) → 汇总规则执行结果。
+
+报告只登记“行数”口径：校验行数 = 逐行结果数，通过行数 / 失败行数按行计。
+一行同时违反 R4、R7 时，失败行只加一；R4、R7 作为两条规则原因登记在报告
+的 ``原因明细`` 中，由统计对账回执统一解释，不会算成两行。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services import counting
 from app.store import store
 
 
@@ -23,9 +29,10 @@ class ReportService(BaseModuleService):
         self, task_ref: str, rule_results: list[dict[str, Any]]
     ) -> dict[str, Any]:
         """根据管道规则执行结果生成校验报告。"""
-        total = len(rule_results)
-        passed = sum(1 for r in rule_results if r.get("passed"))
-        failed = total - passed
+        summary = counting.summarize_rule_results(rule_results)
+        total = summary["checked_rows"]
+        passed = summary["passed_rows"]
+        failed = summary["failed_rows"]
         with store.edit(self.MODULE):
             rows = store.rows(self.MODULE)
             report = {
@@ -34,13 +41,25 @@ class ReportService(BaseModuleService):
                 "校验行数": str(total),
                 "通过行数": str(passed),
                 "异常行数": str(failed),
+                "规则失败条数": str(summary["rule_failure_count"]),
+                "原因明细": [dict(reason) for reason in summary["reasons"]],
                 "登记编号": f"RPT-{task_ref}",
                 "负责人": "pipeline",
                 "生效版本": "1.0",
-                "附注": f"管道生成: 通过{passed}/{total}",
+                "附注": (
+                    f"管道生成: 通过{passed}/{total}行，"
+                    f"失败{failed}行，规则原因{summary['rule_failure_count']}条"
+                ),
                 "status": "已确认",
                 "pending": False,
                 "abnormal": failed > 0,
             }
             rows.append(report)
-            return {"ok": True, "report": report, "passed": passed, "failed": failed}
+            return {
+                "ok": True,
+                "report": report,
+                "passed": passed,
+                "failed": failed,
+                "total": total,
+                "rule_failure_count": summary["rule_failure_count"],
+            }
